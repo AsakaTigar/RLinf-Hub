@@ -47,6 +47,25 @@ def _copy_world_states(
     dest_qd[index] = source_qd[index]
 
 
+@wp.kernel
+def _pack_observation(
+    poses: wp.array(dtype=wp.transform),
+    velocities: wp.array(dtype=wp.spatial_vector),
+    observations: wp.array(dtype=wp.spatial_vector),
+):
+    index = wp.tid()
+    position = wp.transform_get_translation(poses[index])
+    linear_velocity = wp.spatial_top(velocities[index])
+    observations[index] = wp.spatial_vector(
+        position[0],
+        position[1],
+        position[2],
+        linear_velocity[0],
+        linear_velocity[1],
+        linear_velocity[2],
+    )
+
+
 class NewtonWorld:
     """Advance one rigid body per world using Newton's XPBD solver."""
 
@@ -68,6 +87,11 @@ class NewtonWorld:
         self.next_state = self.model.state()
         self._saved_q = wp.empty_like(self.state.body_q)
         self._saved_qd = wp.empty_like(self.state.body_qd)
+        self._cuda_observation = (
+            wp.empty(num_envs, dtype=wp.spatial_vector, device=self.device)
+            if self.device.is_cuda
+            else None
+        )
         self.control = self.model.control()
         self.pipeline = newton.CollisionPipeline(self.model)
         self.contacts = self.pipeline.contacts()
@@ -125,6 +149,17 @@ class NewtonWorld:
 
     def observe(self) -> np.ndarray:
         """Read world positions and linear velocities as a batch of six values."""
+        if self._cuda_observation is not None:
+            # Pack both parts on the device for one host readback.
+            wp.launch(
+                _pack_observation,
+                dim=self.num_envs,
+                inputs=[self.state.body_q, self.state.body_qd],
+                outputs=[self._cuda_observation],
+                device=self.device,
+            )
+            return self._cuda_observation.numpy()
+
         positions = self.state.body_q.numpy()[:, :3]
         velocities = self.state.body_qd.numpy()[:, :3]
         return np.concatenate((positions, velocities), axis=1)
