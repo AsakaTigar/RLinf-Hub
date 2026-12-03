@@ -18,7 +18,6 @@ from typing import Any
 
 import numpy as np
 import torch
-from omegaconf import DictConfig
 from rlinf.data.schema.embodied_types import EnvOutput, EnvTransition
 from rlinf.envs.layout import EnvAssignment
 from rlinf.workers.env.env_worker import EnvWorker
@@ -28,11 +27,6 @@ from .env import NewtonEnv
 
 class NewtonEnvWorker(EnvWorker):
     """Run Newton through the stock EnvWorker training and evaluation loops."""
-
-    def __init__(self, cfg: DictConfig) -> None:
-        if cfg.runner.only_eval and not cfg.env.eval.auto_reset:
-            raise ValueError("Newton evaluation requires auto_reset=true")
-        super().__init__(cfg)
 
     def _setup_env_and_wrappers(
         self,
@@ -54,6 +48,8 @@ class NewtonEnvWorker(EnvWorker):
             raise ValueError(
                 "Newton training requires manual reset and no delay sampler"
             )
+        if not insert_delay and not cfg.auto_reset:
+            raise ValueError("Newton evaluation requires auto_reset=true")
         return [
             NewtonEnv(
                 num_envs=num_envs_per_stage,
@@ -82,6 +78,7 @@ class NewtonEnvWorker(EnvWorker):
     def _step_newton(
         env: NewtonEnv, raw_chunk_actions: np.ndarray
     ) -> tuple[EnvOutput, dict[str, torch.Tensor]]:
+        was_truncated = torch.from_numpy(env.truncated) if not env.auto_reset else None
         obs, rewards, terminations, truncations, infos = env.chunk_step(
             raw_chunk_actions
         )
@@ -99,7 +96,10 @@ class NewtonEnvWorker(EnvWorker):
                 truncations=truncated,
             ),
         )
-        num_truncated = int(truncated.any(dim=1).sum())
+        newly_truncated = truncated.any(dim=1)
+        if was_truncated is not None:
+            newly_truncated = newly_truncated & ~was_truncated
+        num_truncated = int(newly_truncated.sum())
         metrics = (
             {"episode_length": torch.full((num_truncated,), env.max_episode_steps)}
             if num_truncated

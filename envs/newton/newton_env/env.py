@@ -87,6 +87,11 @@ class NewtonEnv:
     def update_reset_state_ids(self) -> None:
         """Keep the fixed sphere spawn state across RLinf rollout epochs."""
 
+    @property
+    def truncated(self) -> np.ndarray:
+        """Return a boolean mask of worlds currently paused at max_episode_steps."""
+        return self._elapsed_steps >= self.max_episode_steps
+
     def chunk_step(self, actions: np.ndarray) -> Chunk:
         """Advance [N, K, 3] actions and return observations plus [N, K] outputs."""
         actions = np.asarray(actions, dtype=np.float32)
